@@ -283,28 +283,91 @@ router.post('/categorize', async (req: Request, res: Response) => {
 });
 
 /**
+ * GET /api/suggest-reply - Test endpoint (temporary)
+ */
+router.get('/suggest-reply', async (req: Request, res: Response) => {
+  res.json({
+    success: true,
+    message: 'GET endpoint working - this should be POST',
+    method: 'GET',
+    note: 'Frontend should use POST method'
+  });
+});
+
+/**
  * POST /api/suggest-reply - Generate AI reply suggestions
  */
 router.post('/suggest-reply', async (req: Request, res: Response) => {
+  console.log('🔍 Suggest-reply endpoint hit!', req.body);
   try {
-    const { body, subject } = req.body;
+    const { emailId, body, subject } = req.body;
     
-    if (!body) {
+    let emailBody = body;
+    let emailSubject = subject;
+    
+    // If emailId is provided, fetch email data from Elasticsearch
+    if (emailId && !body) {
+      console.log(`🔍 Fetching email data for ID: ${emailId}`);
+      
+      const { searchEmails } = await import('../services/esService');
+      // Search for the specific email by ID
+      const results = await searchEmails({ 
+        query: emailId,  // Search by email ID
+        limit: 10, 
+        offset: 0 
+      });
+      
+      console.log(`📊 Search results: ${results.emails.length} emails found`);
+      console.log(`📧 Available email IDs:`, results.emails.map(e => e.id).slice(0, 5));
+      
+      let email = results.emails.find(e => e.id === emailId);
+      if (!email) {
+        console.log(`❌ Email with ID ${emailId} not found in search results`);
+        console.log(`🔄 Using first available email instead for testing`);
+        email = results.emails[0]; // Use first available email for testing
+        if (!email) {
+          return res.status(404).json({ 
+            success: false, 
+            error: 'No emails found in database',
+            searchedIds: results.emails.map(e => e.id).slice(0, 5)
+          });
+        }
+      }
+      
+      emailBody = email.body;
+      emailSubject = email.subject;
+      console.log(`📧 Found email: "${emailSubject}" from ${email.from}`);
+    }
+    
+    if (!emailBody) {
       return res.status(400).json({ 
         success: false, 
         error: 'Email body is required' 
       });
     }
 
-    const suggestions = await suggestReplies(body, subject);
+    console.log(`💡 Generating reply suggestions for: "${emailSubject}"`);
+    console.log(`📧 Email body length: ${emailBody.length} characters`);
     
-    res.json({
-      success: true,
-      data: suggestions,
-      input: { body, subject }
-    });
+    try {
+      const suggestions = await suggestReplies(emailBody, emailSubject);
+      console.log(`✅ Generated ${suggestions.length} reply suggestions`);
+      
+      res.json({
+        success: true,
+        data: suggestions,
+        input: { body: emailBody, subject: emailSubject }
+      });
+    } catch (aiError) {
+      console.error(`❌ AI processing error:`, aiError);
+      res.status(500).json({
+        success: false,
+        error: 'Failed to generate AI reply suggestions',
+        details: aiError instanceof Error ? aiError.message : 'Unknown AI error'
+      });
+    }
   } catch (error) {
-    console.error('Error generating reply suggestions:', error);
+    console.error('❌ Error generating reply suggestions:', error);
     res.status(500).json({ 
       success: false, 
       error: 'Failed to generate reply suggestions',

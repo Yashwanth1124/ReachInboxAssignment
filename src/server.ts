@@ -25,11 +25,15 @@ app.use(express.urlencoded({ extended: true }));
 // Request logging middleware
 app.use((req, res, next) => {
   console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
+  console.log(`📡 Request details:`, {
+    method: req.method,
+    path: req.path,
+    url: req.url,
+    origin: req.headers.origin,
+    userAgent: req.headers['user-agent']
+  });
   next();
 });
-
-// Routes
-app.use('/api', emailRoutes);
 
 // Root endpoint
 app.get('/', (req, res) => {
@@ -45,6 +49,28 @@ app.get('/', (req, res) => {
       suggestReply: 'POST /api/suggest-reply',
       health: 'GET /api/health'
     }
+  });
+});
+
+// Routes
+app.use('/api', emailRoutes);
+
+// Debug route to catch all unmatched requests
+app.use('*', (req, res) => {
+  console.log(`🚨 Unmatched request: ${req.method} ${req.originalUrl}`);
+  res.status(404).json({
+    success: false,
+    error: 'Route not found',
+    method: req.method,
+    path: req.originalUrl,
+    availableRoutes: [
+      'GET /',
+      'POST /api/sync',
+      'GET /api/emails',
+      'POST /api/categorize',
+      'POST /api/suggest-reply',
+      'GET /api/health'
+    ]
   });
 });
 

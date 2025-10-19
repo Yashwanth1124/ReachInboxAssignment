@@ -2,16 +2,55 @@ import OpenAI from 'openai';
 import { ChromaClient } from 'chromadb';
 import { EmailLabel, AIResponse, ReplySuggestion } from '../types/email';
 
-// Initialize OpenAI client with fallback
-const apiKey = process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY;
+// Initialize OpenAI client with proper OpenRouter configuration
+const openrouterApiKey = process.env.OPENROUTER_API_KEY;
+const openaiApiKey = process.env.OPENAI_API_KEY;
+
+// Determine which service to use
+const useOpenRouter = !!openrouterApiKey;
+const apiKey = openrouterApiKey || openaiApiKey;
+
 const openai = apiKey ? new OpenAI({
   apiKey: apiKey,
-  baseURL: process.env.OPENROUTER_API_KEY ? "https://openrouter.ai/api/v1" : undefined,
-  defaultHeaders: process.env.OPENROUTER_API_KEY ? {
-    "HTTP-Referer": "http://localhost:3001", // Optional, for analytics
-    "X-Title": "ReachInbox Email Onebox", // Optional, for analytics
+  baseURL: useOpenRouter ? "https://openrouter.ai/api/v1" : undefined,
+  defaultHeaders: useOpenRouter ? {
+    "HTTP-Referer": "http://localhost:3001",
+    "X-Title": "ReachInbox Email Onebox",
   } : undefined,
 }) : null;
+
+// Log which service is being used
+if (openai) {
+  console.log(`🤖 AI Service initialized: ${useOpenRouter ? 'OpenRouter' : 'OpenAI Direct'}`);
+} else {
+  console.warn('⚠️ No AI API key found. Set OPENROUTER_API_KEY or OPENAI_API_KEY in .env');
+}
+
+/**
+ * Get the correct model name based on the service being used
+ */
+function getModelName(baseModel: string): string {
+  if (useOpenRouter) {
+    // OpenRouter requires model prefixes
+    return `openai/${baseModel}`;
+  } else {
+    // Direct OpenAI API uses model names as-is
+    return baseModel;
+  }
+}
+
+/**
+ * Get the correct embedding model based on the service being used
+ */
+function getEmbeddingModel(): string {
+  if (useOpenRouter) {
+    // OpenRouter uses the same embedding model with prefix
+    return 'openai/text-embedding-ada-002';
+  } else {
+    // Direct OpenAI API uses model names as-is
+    return 'text-embedding-ada-002';
+  }
+}
 
 // Use embedded ChromaDB instead of server
 const chroma = new ChromaClient();
@@ -109,11 +148,15 @@ async function generateEmbeddings(texts: string[]): Promise<number[][]> {
       throw new Error('OpenAI client not initialized');
     }
 
+    const embeddingModel = getEmbeddingModel();
+    console.log(`🔗 Generating embeddings with model: ${embeddingModel}`);
+    
     const response = await openai.embeddings.create({
-      model: 'text-embedding-ada-002',
+      model: embeddingModel,
       input: texts
     });
 
+    console.log(`✅ Generated ${response.data.length} embeddings`);
     return response.data.map(item => item.embedding);
   } catch (error) {
     console.error('❌ Error generating embeddings:', error);
@@ -127,9 +170,11 @@ async function generateEmbeddings(texts: string[]): Promise<number[][]> {
 async function generateSimpleReply(emailContent: string): Promise<string> {
   try {
     if (!openai) {
+      console.warn('⚠️ OpenAI client not available for simple reply generation');
       return 'Thank you for your email. I appreciate your interest and will get back to you soon.';
     }
 
+    console.log('🤖 Generating simple reply with OpenAI...');
     const prompt = `Generate a professional, helpful reply to this email. Keep it concise (2-3 sentences max).
 
 Email:
@@ -137,8 +182,9 @@ ${emailContent}
 
 Reply:`;
 
+    console.log('📝 Sending request to OpenAI...');
     const response = await openai.chat.completions.create({
-      model: 'gpt-3.5-turbo',
+      model: getModelName('gpt-3.5-turbo'),
       messages: [
         {
           role: 'system',
@@ -153,9 +199,12 @@ Reply:`;
       temperature: 0.7
     });
 
-    return response.choices[0].message.content?.trim() || 'Thank you for your email.';
+    const reply = response.choices[0].message.content?.trim() || 'Thank you for your email.';
+    console.log('✅ Generated reply:', reply);
+    return reply;
   } catch (error) {
     console.error('❌ Error generating simple reply:', error);
+    console.error('❌ Error details:', error);
     return 'Thank you for your email. I appreciate your interest and will get back to you soon.';
   }
 }
@@ -190,7 +239,7 @@ Email:
 ${emailContent}`;
 
     const response = await openai.chat.completions.create({
-      model: 'gpt-3.5-turbo',
+      model: getModelName('gpt-3.5-turbo'),
       messages: [
         {
           role: 'system',
@@ -232,13 +281,22 @@ ${emailContent}`;
  */
 export async function suggestReplies(emailBody: string, subject?: string): Promise<ReplySuggestion[]> {
   try {
+    console.log('🤖 Starting reply generation...');
+    console.log('📧 Email subject:', subject);
+    console.log('📧 Email body length:', emailBody.length);
+    console.log('🔧 Using service:', useOpenRouter ? 'OpenRouter' : 'OpenAI Direct');
+    console.log('🤖 Model:', getModelName('gpt-3.5-turbo'));
+    
     if (!openai) {
       console.warn('⚠️ OpenAI client not initialized. Using default reply suggestions.');
+      console.log('🔍 API Key available:', !!process.env.OPENROUTER_API_KEY || !!process.env.OPENAI_API_KEY);
       return [{
         text: 'Thank you for your email. I appreciate your interest and will get back to you soon.',
         confidence: 0.3
       }];
     }
+    
+    console.log('✅ OpenAI client initialized successfully');
 
     const emailContent = `Subject: ${subject || 'No Subject'}\n\nBody: ${emailBody}`;
     
@@ -285,7 +343,7 @@ ${emailContent}
 Generate a professional, helpful reply that addresses the email appropriately. Keep it concise (2-3 sentences max).`;
 
     const response = await openai.chat.completions.create({
-      model: 'gpt-3.5-turbo',
+      model: getModelName('gpt-3.5-turbo'),
       messages: [
         {
           role: 'system',
@@ -317,7 +375,7 @@ Generate a professional, helpful reply that addresses the email appropriately. K
     for (let i = 0; i < Math.min(2, alternativePrompts.length); i++) {
       try {
         const altResponse = await openai.chat.completions.create({
-          model: 'gpt-3.5-turbo',
+          model: getModelName('gpt-3.5-turbo'),
           messages: [
             {
               role: 'system',
@@ -398,11 +456,15 @@ export async function getAIHealth(): Promise<{
   openai: boolean;
   chromadb: boolean;
   embeddings: boolean;
+  service: string;
+  model: string;
 }> {
   const health = {
     openai: false,
     chromadb: false,
-    embeddings: false
+    embeddings: false,
+    service: useOpenRouter ? 'OpenRouter' : 'OpenAI Direct',
+    model: getModelName('gpt-3.5-turbo')
   };
 
   try {
