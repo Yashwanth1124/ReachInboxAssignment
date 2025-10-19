@@ -4,19 +4,21 @@ A feature-rich email aggregator with AI-powered categorization, real-time IMAP s
 
 ## 🚀 Features Implemented
 
-- ✅ **Real-Time Email Synchronization** - Persistent IMAP connections with IDLE mode
+- ✅ **Real-Time Email Synchronization** - Persistent IMAP connections with IDLE mode + watchdog
 - ✅ **Elasticsearch Storage** - Full-text search with filters by folder/account
-- ✅ **AI Email Categorization** - OpenAI GPT-3.5-turbo powered labeling
-- ✅ **Slack & Webhook Integration** - Notifications for interested emails
+- ✅ **AI Email Categorization** - Multi-provider support (Gemini JSON-mode, OpenAI, OpenRouter)
+- ✅ **Slack & Webhook Integration** - Notifications for interested emails with exponential backoff
 - ✅ **React Frontend** - Modern UI with search, filters, and email management
-- ✅ **AI Reply Suggestions** - RAG-powered intelligent responses
+- ✅ **AI Reply Suggestions** - RAG-powered intelligent responses (ChromaDB + Qdrant support)
+- ✅ **Enhanced Reliability** - Exponential backoff, connection monitoring, structured logging
+- ✅ **Health Monitoring** - Comprehensive health checks for all services
 
 ## 🛠️ Prerequisites
 
 - **Node.js** 18+ 
-- **Docker** (for Elasticsearch)
+- **Docker** (for Elasticsearch + optional Qdrant)
 - **Gmail App Passwords** (for IMAP accounts)
-- **OpenAI API Key** (for AI features)
+- **AI API Key** (Gemini, OpenAI, or OpenRouter)
 - **Slack Webhook URL** (optional, for notifications)
 - **Webhook.site URL** (optional, for testing)
 
@@ -35,8 +37,12 @@ Copy `.env` and update with your credentials:
 # IMAP Accounts (create Gmail app passwords)
 IMAP_ACCOUNTS='[{"host":"imap.gmail.com","port":993,"user":"test1@gmail.com","pass":"your-app-password-1"},{"host":"imap.gmail.com","port":993,"user":"test2@gmail.com","pass":"your-app-password-2"}]'
 
-# OpenAI API Key
+# AI Provider (choose one)
+GEMINI_API_KEY=your-gemini-api-key-here
+# OR
 OPENAI_API_KEY=sk-your-openai-api-key-here
+# OR  
+OPENROUTER_API_KEY=sk-or-your-openrouter-api-key-here
 
 # Slack Integration (optional)
 SLACK_WEBHOOK=https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK
@@ -61,6 +67,18 @@ npm run frontend
 - **Frontend**: http://localhost:3000
 - **Backend API**: http://localhost:3001
 - **Elasticsearch**: http://localhost:9200
+
+## 🐳 Docker Services
+
+### Standard Setup (Elasticsearch + ChromaDB)
+```bash
+npm run docker:up
+```
+
+### Advanced Setup (Elasticsearch + Qdrant)
+```bash
+docker-compose -f docker-compose-qdrant.yml up -d
+```
 
 ## 📋 API Endpoints
 
@@ -118,16 +136,80 @@ npm run frontend
 2. Generate App Passwords: https://support.google.com/mail/answer/185833
 3. Add accounts to `IMAP_ACCOUNTS` JSON array
 
-### OpenRouter Configuration (Much Cheaper!)
+### AI Provider Configuration
+
+**Option 1: Gemini (Recommended)**
+1. Get API key: https://aistudio.google.com/app/apikey
+2. Add to `GEMINI_API_KEY` environment variable
+3. Uses Gemini 1.5 Flash with JSON-mode for reliable categorization
+4. Fast and cost-effective
+
+**Option 2: OpenRouter (Budget-friendly)**
 1. Get API key: https://openrouter.ai/keys
 2. Add to `OPENROUTER_API_KEY` environment variable
 3. Uses GPT-3.5-turbo via OpenRouter for categorization and reply generation
 4. Costs ~90% less than direct OpenAI API
 
+**Option 3: OpenAI Direct**
+1. Get API key: https://platform.openai.com/api-keys
+2. Add to `OPENAI_API_KEY` environment variable
+3. Uses OpenAI's API directly
+
 ### Slack Integration
 1. Create webhook: https://api.slack.com/messaging/webhooks
 2. Add to `SLACK_WEBHOOK` environment variable
 3. Notifications sent for "Interested" emails only
+
+## 🔧 Advanced Configuration
+
+### Environment Variables
+```bash
+# AI Provider (choose one)
+GEMINI_API_KEY=your-gemini-api-key
+OPENAI_API_KEY=sk-your-openai-key
+OPENROUTER_API_KEY=sk-or-your-openrouter-key
+
+# Vector Database
+QDRANT_URL=http://localhost:6333  # Optional, for Qdrant
+
+# Logging
+LOG_LEVEL=info  # debug, info, warn, error
+
+# IMAP Configuration
+IMAP_ACCOUNTS='[{"host":"imap.gmail.com","port":993,"user":"test1@gmail.com","pass":"app-password-1"}]'
+```
+
+### Health Monitoring
+```bash
+# Check system health
+curl http://localhost:3001/api/health
+
+# Response includes:
+# - Service availability (ES, AI, IMAP, Vector DB)
+# - Connection status and response times
+# - System metrics (memory, uptime)
+# - Provider information
+```
+
+## 🎬 Demo Instructions
+
+### Quick Demo (5 minutes)
+1. **Start Services**: `npm run docker:up && npm run dev`
+2. **Configure IMAP**: Add 2 Gmail accounts with app passwords to `.env`
+3. **Test Sync**: `curl -X POST http://localhost:3001/api/sync`
+4. **Search Emails**: `curl "http://localhost:3001/api/emails?q=test&limit=5"`
+5. **Test AI**: `curl -X POST http://localhost:3001/api/test/categorization`
+6. **Health Check**: `curl http://localhost:3001/api/health`
+
+### Frontend Demo
+1. **Start Frontend**: `npm run frontend`
+2. **Open Browser**: http://localhost:3000
+3. **Search & Filter**: Use the search bar and filters
+4. **Test Reply Suggestions**: Click "Suggest Reply" on any email
+5. **Monitor Real-time**: Watch new emails appear automatically
+
+### Postman Collection
+Import `postman_collection.json` for comprehensive API testing.
 
 ## 📊 Features Breakdown
 

@@ -4,6 +4,7 @@ import { Email, IMAPAccount } from '../types/email';
 import { indexEmail } from './esService';
 import { categorizeEmail } from './aiService';
 import { sendNotifications } from './notifications';
+import { imapBackoff } from '../utils/backoff';
 
 interface IMAPConnection {
   account: IMAPAccount;
@@ -13,6 +14,8 @@ interface IMAPConnection {
   lastSyncTime: Date;
   lastMessageCount: number;
   pollInterval?: NodeJS.Timeout;
+  idleWatchdog?: NodeJS.Timeout;
+  reconnectAttempts: number;
 }
 
 export class EmailSyncService {
@@ -166,7 +169,8 @@ export class EmailSyncService {
         box: null,
         isConnected: false,
         lastSyncTime: new Date(),
-        lastMessageCount: 0
+        lastMessageCount: 0,
+        reconnectAttempts: 0
       };
 
       // Set up event handlers
@@ -303,8 +307,11 @@ export class EmailSyncService {
 
         fetch.on('message', async (msg: any) => {
           try {
+            if (!msg.uid && msg.attributes && typeof msg.attributes.uid === 'number') {
+              msg.uid = msg.attributes.uid;
+            }
             console.log(`📧 Processing email seq ${msg.seqno} (UID: ${msg.uid})`);
-            const email = await this.parseEmailMessage(msg);
+            const email = await this.parseEmailMessage(msg, connection.box?.name || 'INBOX');
             if (email) {
               console.log(`📧 Processing email seq ${msg.seqno}: "${email.subject}" from ${email.from} (${email.date})`);
               await this.processEmail(email, account.user);
@@ -366,10 +373,15 @@ export class EmailSyncService {
   }
 
   /**
-   * Set up IDLE mode for real-time email updates
+   * Set up IDLE mode for real-time email updates with watchdog
    */
   private setupIdleMode(connection: IMAPConnection): void {
     const { client, box, account } = connection;
+
+    // Clear existing watchdog
+    if (connection.idleWatchdog) {
+      clearTimeout(connection.idleWatchdog);
+    }
 
     // Set up IDLE mode for real-time email detection
     const setupIdle = () => {
@@ -392,17 +404,20 @@ export class EmailSyncService {
               client.idle.stop();
             }
 
-            // Fetch the latest emails
-            const fetch = box.fetch('*', { 
-              bodies: '', 
-              struct: true,
-              start: Math.max(1, box.messages.total - numNewMsgs + 1),
-              end: box.messages.total
+            // Fetch the latest emails using sequence fetch API
+            const startSeq = Math.max(1, box.messages.total - numNewMsgs + 1);
+            const endSeq = box.messages.total;
+            const fetch = client.seq.fetch(`${startSeq}:${endSeq}`, {
+              bodies: '',
+              struct: true
             });
             
             fetch.on('message', async (msg: any) => {
               try {
-                const email = await this.parseEmailMessage(msg);
+                if (!msg.uid && msg.attributes && typeof msg.attributes.uid === 'number') {
+                  msg.uid = msg.attributes.uid;
+                }
+                const email = await this.parseEmailMessage(msg, connection.box?.name || 'INBOX');
                 if (email) {
                   await this.processEmail(email, account.user);
                 }
@@ -450,6 +465,9 @@ export class EmailSyncService {
           this.setupPollingFallback(connection);
         }
 
+        // Set up watchdog to refresh IDLE every 29 minutes
+        this.setupIdleWatchdog(connection);
+
       } catch (error) {
         console.error(`❌ Error setting up IDLE for ${account.user}:`, error);
         connection.isConnected = false;
@@ -458,6 +476,39 @@ export class EmailSyncService {
 
     // Start IDLE mode
     setupIdle();
+  }
+
+  /**
+   * Set up IDLE watchdog to refresh connection every 29 minutes
+   */
+  private setupIdleWatchdog(connection: IMAPConnection): void {
+    // Clear existing watchdog
+    if (connection.idleWatchdog) {
+      clearTimeout(connection.idleWatchdog);
+    }
+
+    // Set watchdog to refresh IDLE every 29 minutes (before 30min timeout)
+    connection.idleWatchdog = setTimeout(async () => {
+      if (!this.isRunning || !connection.isConnected) {
+        return;
+      }
+
+      try {
+        console.log(`🔄 Refreshing IDLE connection for ${connection.account.user}`);
+        
+        // Send NOOP to keep connection alive
+        if (connection.client && typeof connection.client.noop === 'function') {
+          connection.client.noop();
+        }
+
+        // Restart IDLE mode
+        this.setupIdleMode(connection);
+      } catch (error) {
+        console.error(`❌ Error refreshing IDLE for ${connection.account.user}:`, error);
+        // Attempt to reconnect
+        this.reconnectAccount(connection);
+      }
+    }, 29 * 60 * 1000); // 29 minutes
   }
 
   /**
@@ -486,7 +537,10 @@ export class EmailSyncService {
           
           fetch.on('message', async (msg: any) => {
             try {
-              const email = await this.parseEmailMessage(msg);
+              if (!msg.uid && msg.attributes && typeof msg.attributes.uid === 'number') {
+                msg.uid = msg.attributes.uid;
+              }
+              const email = await this.parseEmailMessage(msg, connection.box?.name || 'INBOX');
               if (email) {
                 await this.processEmail(email, account.user);
               }
@@ -538,7 +592,10 @@ export class EmailSyncService {
         
         fetch.on('message', async (msg: any) => {
           try {
-            const email = await this.parseEmailMessage(msg);
+            if (!msg.uid && msg.attributes && typeof msg.attributes.uid === 'number') {
+              msg.uid = msg.attributes.uid;
+            }
+            const email = await this.parseEmailMessage(msg, connection.box?.name || 'INBOX');
             if (email) {
               await this.processEmail(email, account.user);
             }
@@ -590,7 +647,7 @@ export class EmailSyncService {
   /**
    * Parse IMAP message into Email object
    */
-  private async parseEmailMessage(msg: any): Promise<Email | null> {
+  private async parseEmailMessage(msg: any, folderName: string = 'INBOX'): Promise<Email | null> {
     return new Promise((resolve) => {
       let buffer = '';
 
@@ -625,7 +682,7 @@ export class EmailSyncService {
               to: getEmailAddress(parsed.to) || '',
               date: parsed.date || new Date(),
               accountId: '', // Will be set by caller
-              folder: 'INBOX',
+              folder: folderName,
               label: 'Not Interested', // Will be updated by AI
               timestamp: new Date(),
               uid: msg.uid,
@@ -654,6 +711,13 @@ export class EmailSyncService {
       // Set account ID
       email.accountId = accountId;
 
+      // Ensure stable ID to prevent duplicates across syncs
+      if (email.messageId && email.messageId.trim()) {
+        email.id = email.messageId;
+      } else if (typeof email.uid === 'number') {
+        email.id = `${accountId}:${email.folder}:${email.uid}`;
+      }
+
       // Categorize email using AI
       const aiResponse = await categorizeEmail(email.body, email.subject);
       email.label = aiResponse.label;
@@ -674,6 +738,50 @@ export class EmailSyncService {
   }
 
   /**
+   * Reconnect a specific account with exponential backoff
+   */
+  private async reconnectAccount(connection: IMAPConnection): Promise<void> {
+    try {
+      await imapBackoff.execute(async () => {
+        console.log(`🔄 Reconnecting ${connection.account.user} (attempt ${connection.reconnectAttempts + 1})...`);
+        
+        // Close existing connection
+        if (connection.client) {
+          try {
+            connection.client.end();
+          } catch (error) {
+            // Ignore close errors
+          }
+        }
+
+        // Reset connection state
+        connection.isConnected = false;
+        connection.client = null;
+        connection.box = null;
+
+        // Attempt to reconnect
+        await this.connectToAccount(connection.account);
+        
+        if (connection.isConnected) {
+          connection.reconnectAttempts = 0;
+          console.log(`✅ Successfully reconnected ${connection.account.user}`);
+        } else {
+          throw new Error('Connection failed');
+        }
+      }, `IMAP reconnection for ${connection.account.user}`);
+    } catch (error) {
+      connection.reconnectAttempts++;
+      console.error(`❌ Failed to reconnect ${connection.account.user} after ${connection.reconnectAttempts} attempts:`, error);
+      
+      // If too many attempts, mark as failed and stop trying
+      if (connection.reconnectAttempts >= 5) {
+        console.error(`❌ Giving up on ${connection.account.user} after 5 failed attempts`);
+        connection.isConnected = false;
+      }
+    }
+  }
+
+  /**
    * Start reconnection monitoring
    */
   private startReconnectionMonitoring(): void {
@@ -682,21 +790,7 @@ export class EmailSyncService {
 
       for (const connection of this.connections) {
         if (!connection.isConnected) {
-          console.log(`🔄 Attempting to reconnect ${connection.account.user}...`);
-          try {
-            // Remove the old connection first
-            const index = this.connections.indexOf(connection);
-            if (index > -1) {
-              this.connections.splice(index, 1);
-            }
-            
-            // Wait a bit before reconnecting to avoid too many simultaneous connections
-            await new Promise(resolve => setTimeout(resolve, 5000));
-            
-            await this.connectToAccount(connection.account);
-          } catch (error) {
-            console.error(`❌ Reconnection failed for ${connection.account.user}:`, error);
-          }
+          await this.reconnectAccount(connection);
         }
       }
     }, 120000); // Check every 2 minutes instead of 1 minute

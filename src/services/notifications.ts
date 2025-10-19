@@ -1,12 +1,13 @@
 import { IncomingWebhook } from '@slack/webhook';
 import axios from 'axios';
 import { Email, NotificationPayload, SlackMessage } from '../types/email';
+import { webhookBackoff } from '../utils/backoff';
 
 // Initialize Slack webhook
 const slackWebhook = process.env.SLACK_WEBHOOK ? new IncomingWebhook(process.env.SLACK_WEBHOOK) : null;
 
 /**
- * Send Slack notification for interested emails
+ * Send Slack notification for interested emails with exponential backoff
  */
 export async function sendSlackNotification(email: Email, accountId: string): Promise<void> {
   if (!slackWebhook) {
@@ -15,52 +16,54 @@ export async function sendSlackNotification(email: Email, accountId: string): Pr
   }
 
   try {
-    const message: SlackMessage = {
-      text: `🎉 *New Interested Email!*`,
-      attachments: [
-        {
-          color: 'good',
-          fields: [
-            {
-              title: 'Subject',
-              value: email.subject || 'No Subject',
-              short: true
-            },
-            {
-              title: 'From',
-              value: email.from,
-              short: true
-            },
-            {
-              title: 'Account',
-              value: accountId,
-              short: true
-            },
-            {
-              title: 'Date',
-              value: email.date.toLocaleString(),
-              short: true
-            },
-            {
-              title: 'Preview',
-              value: email.body.substring(0, 200) + (email.body.length > 200 ? '...' : ''),
-              short: false
-            }
-          ]
-        }
-      ]
-    };
+    await webhookBackoff.execute(async () => {
+      const message: SlackMessage = {
+        text: `🎉 *New Interested Email!*`,
+        attachments: [
+          {
+            color: 'good',
+            fields: [
+              {
+                title: 'Subject',
+                value: email.subject || 'No Subject',
+                short: true
+              },
+              {
+                title: 'From',
+                value: email.from,
+                short: true
+              },
+              {
+                title: 'Account',
+                value: accountId,
+                short: true
+              },
+              {
+                title: 'Date',
+                value: email.date.toLocaleString(),
+                short: true
+              },
+              {
+                title: 'Preview',
+                value: email.body.substring(0, 200) + (email.body.length > 200 ? '...' : ''),
+                short: false
+              }
+            ]
+          }
+        ]
+      };
 
-    await slackWebhook.send(message);
-    console.log(`📢 Slack notification sent for email: ${email.subject}`);
+      await slackWebhook.send(message);
+      console.log(`📢 Slack notification sent for email: ${email.subject}`);
+    }, 'Slack notification');
   } catch (error) {
-    console.error('❌ Error sending Slack notification:', error);
+    console.error('❌ Error sending Slack notification after retries:', error);
     // Don't throw error to avoid blocking email processing
   }
 }
 
 /**
- * Send webhook notification to external service
+ * Send webhook notification to external service with exponential backoff
  */
 export async function sendWebhookNotification(email: Email, accountId: string): Promise<void> {
   const webhookUrl = process.env.WEBHOOK_URL;
@@ -71,23 +74,25 @@ export async function sendWebhookNotification(email: Email, accountId: string): 
   }
 
   try {
-    const payload: NotificationPayload = {
-      event: 'interested',
-      email: email,
-      account: accountId
-    };
+    await webhookBackoff.execute(async () => {
+      const payload: NotificationPayload = {
+        event: 'interested',
+        email: email,
+        account: accountId
+      };
 
-    const response = await axios.post(webhookUrl, payload, {
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'ReachInbox-Email-Onebox/1.0'
-      },
-      timeout: 10000 // 10 second timeout
-    });
+      const response = await axios.post(webhookUrl, payload, {
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'ReachInbox-Email-Onebox/1.0'
+        },
+        timeout: 10000 // 10 second timeout
+      });
 
-    console.log(`🔗 Webhook notification sent (status: ${response.status}) for email: ${email.subject}`);
+      console.log(`🔗 Webhook notification sent (status: ${response.status}) for email: ${email.subject}`);
+    }, 'Webhook notification');
   } catch (error) {
-    console.error('❌ Error sending webhook notification:', error);
+    console.error('❌ Error sending webhook notification after retries:', error);
     // Don't throw error to avoid blocking email processing
   }
 }

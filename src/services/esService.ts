@@ -1,5 +1,9 @@
 import { Client } from '@elastic/elasticsearch';
+import { EventEmitter } from 'events';
 import { Email, EmailSearchFilters, EmailSearchResult } from '../types/email';
+
+// Event emitter for real-time updates
+export const emailEvents = new EventEmitter();
 
 const client = new Client({ 
   node: process.env.ES_HOST || 'http://localhost:9200',
@@ -110,6 +114,9 @@ export async function indexEmail(email: Email): Promise<void> {
       }
     });
     console.log(`📧 Indexed email: ${email.subject} from ${email.from}`);
+    
+    // Emit event for real-time updates
+    emailEvents.emit('emailIndexed', email);
   } catch (error) {
     console.error('❌ Error indexing email:', error);
     throw error;
@@ -161,6 +168,7 @@ export async function searchEmails(filters: EmailSearchFilters): Promise<EmailSe
     await ensureIndexExists();
     
     const { query, folder, account, label, limit = 50, offset = 0 } = filters;
+    const fetchSize = limit;
 
     // Build search query
     const searchBody: any = {
@@ -171,9 +179,9 @@ export async function searchEmails(filters: EmailSearchFilters): Promise<EmailSe
         }
       },
       from: offset,
-      size: limit,
+      size: fetchSize,
       sort: [
-        { timestamp: { order: 'desc' } }
+        { date: { order: 'desc' } }
       ],
       highlight: {
         fields: {
@@ -229,8 +237,11 @@ export async function searchEmails(filters: EmailSearchFilters): Promise<EmailSe
       highlights: hit.highlight
     }));
 
+    // Return the top results directly (no de-duplication)
+    const uniqueEmails = emails;
+
     return {
-      emails,
+      emails: uniqueEmails,
       total: response.body.hits.total.value,
       took: response.body.took
     };

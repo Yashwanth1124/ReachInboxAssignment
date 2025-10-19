@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { EmailSyncService } from '../services/emailSync';
-import { searchEmails, getFolders, getAccounts, getEmailStats } from '../services/esService';
+import { searchEmails, getFolders, getAccounts, getEmailStats, emailEvents } from '../services/esService';
 import { categorizeEmail, suggestReplies, testCategorization, getAIHealth } from '../services/aiService';
 import { testAllNotifications, getNotificationStatus } from '../services/notifications';
 import { EmailSearchFilters } from '../types/email';
@@ -151,6 +151,14 @@ router.get('/emails', async (req: Request, res: Response) => {
   try {
     const { q, folder, account, label, limit, offset } = req.query;
     
+    // Enforce explicit account and folder to avoid mixing mailboxes
+    if (!account || typeof account !== 'string' || !account.trim()) {
+      return res.status(400).json({ success: false, error: 'Query param "account" is required' });
+    }
+    if (!folder || typeof folder !== 'string' || !folder.trim()) {
+      return res.status(400).json({ success: false, error: 'Query param "folder" is required' });
+    }
+
     const filters: EmailSearchFilters = {
       query: q as string,
       folder: folder as string,
@@ -192,6 +200,77 @@ router.get('/emails', async (req: Request, res: Response) => {
 });
 
 /**
+ * GET /api/emails/search - Alias for email search (spec compliance)
+ */
+router.get('/emails/search', async (req: Request, res: Response) => {
+  try {
+    const { q, folder, account, label, limit, offset } = req.query;
+
+    if (!account || typeof account !== 'string' || !account.trim()) {
+      return res.status(400).json({ success: false, error: 'Query param "account" is required' });
+    }
+    if (!folder || typeof folder !== 'string' || !folder.trim()) {
+      return res.status(400).json({ success: false, error: 'Query param "folder" is required' });
+    }
+
+    const filters: EmailSearchFilters = {
+      query: q as string,
+      folder: folder as string,
+      account: account as string,
+      label: label as any,
+      limit: limit ? parseInt(limit as string) : 50,
+      offset: offset ? parseInt(offset as string) : 0
+    };
+
+    const results = await searchEmails(filters);
+    res.json({ success: true, data: results, filters });
+  } catch (error) {
+    console.error('Error searching emails (alias):', error);
+    res.status(500).json({ 
+      success: false, 
+      error: 'Failed to search emails',
+      details: error instanceof Error ? error.message : 'Unknown error'
+    });
+  }
+});
+
+/**
+ * GET /api/accounts/:account/emails - Per-account emails (latest 50 by folder)
+ */
+router.get('/accounts/:account/emails', async (req: Request, res: Response) => {
+  try {
+    const account = req.params.account;
+    const { q, folder = 'INBOX', label, limit = '50', offset = '0' } = req.query as Record<string, string>;
+
+    if (!account || !account.trim()) {
+      return res.status(400).json({ success: false, error: 'Path param "account" is required' });
+    }
+    if (!folder || !folder.trim()) {
+      return res.status(400).json({ success: false, error: 'Query param "folder" is required' });
+    }
+
+    const filters: EmailSearchFilters = {
+      query: q,
+      folder,
+      account,
+      label: label as any,
+      limit: parseInt(limit),
+      offset: parseInt(offset)
+    };
+
+    const results = await searchEmails(filters);
+    res.json({ success: true, data: results, filters });
+  } catch (error) {
+    console.error('Error fetching account emails:', error);
+    res.status(500).json({ 
+      success: false, 
+      error: 'Failed to fetch account emails',
+      details: error instanceof Error ? error.message : 'Unknown error'
+    });
+  }
+});
+
+/**
  * GET /api/emails/stats - Get email statistics
  */
 router.get('/emails/stats', async (req: Request, res: Response) => {
@@ -217,9 +296,14 @@ router.get('/emails/stats', async (req: Request, res: Response) => {
 router.get('/folders', async (req: Request, res: Response) => {
   try {
     const folders = await getFolders();
+    // Hide Sent folders from the UI without affecting other features
+    const filteredFolders = folders.filter((name: string) => {
+      const upper = String(name).toUpperCase();
+      return upper !== 'SENT' && upper !== '[GMAIL]/SENT MAIL' && upper !== 'SENT MAIL' && upper !== 'SENT ITEMS';
+    });
     res.json({
       success: true,
-      data: folders
+      data: filteredFolders
     });
   } catch (error) {
     console.error('Error getting folders:', error);
@@ -381,32 +465,162 @@ router.post('/suggest-reply', async (req: Request, res: Response) => {
  */
 router.get('/health', async (req: Request, res: Response) => {
   try {
-    const [aiHealth, notificationStatus, syncStatus] = await Promise.all([
-      getAIHealth(),
-      Promise.resolve(getNotificationStatus()),
-      Promise.resolve(emailSyncService.getSyncStatus())
-    ]);
+    const health = {
+      status: 'healthy',
+      timestamp: new Date().toISOString(),
+      services: {
+        elasticsearch: { available: false, details: {} },
+        ai: { available: false, provider: 'none', details: {} },
+        notifications: { available: false, slack: false, webhook: false, details: {} },
+        vectorDb: { available: false, type: 'none', details: {} },
+        imap: { available: false, connections: 0, details: {} }
+      },
+      system: {
+        uptime: process.uptime(),
+        memory: process.memoryUsage(),
+        nodeVersion: process.version,
+        platform: process.platform
+      },
+      version: process.env.npm_package_version || '1.0.0'
+    };
 
-    res.json({
-      success: true,
-      data: {
-        timestamp: new Date().toISOString(),
-        services: {
-          elasticsearch: true, // Assuming ES is running if we can query it
-          ai: aiHealth,
-          notifications: notificationStatus,
-          imap: {
-            isRunning: syncStatus.isRunning,
-            connections: syncStatus.connections.length
-          }
+    // Check Elasticsearch
+    try {
+      const { searchEmails } = await import('../services/esService');
+      const startTime = Date.now();
+      await searchEmails({ limit: 1, offset: 0 });
+      const responseTime = Date.now() - startTime;
+      
+      health.services.elasticsearch = {
+        available: true,
+        details: {
+          responseTime: `${responseTime}ms`,
+          host: process.env.ES_HOST || 'http://localhost:9200'
         }
+      };
+    } catch (error) {
+      health.services.elasticsearch = {
+        available: false,
+        details: { error: error instanceof Error ? error.message : 'Unknown error' }
+      };
+    }
+
+    // Check AI service
+    try {
+      const aiHealth = await getAIHealth();
+      
+      health.services.ai = {
+        available: aiHealth.openai && aiHealth.embeddings,
+        provider: aiHealth.service,
+        details: {
+          model: aiHealth.model,
+          openai: aiHealth.openai,
+          embeddings: aiHealth.embeddings,
+          chromadb: aiHealth.chromadb
+        }
+      };
+    } catch (error) {
+      health.services.ai = {
+        available: false,
+        provider: 'none',
+        details: { error: error instanceof Error ? error.message : 'Unknown error' }
+      };
+    }
+
+    // Check notifications
+    try {
+      const notificationStatus = await getNotificationStatus();
+      
+      health.services.notifications = {
+        available: notificationStatus.slackConfigured || notificationStatus.webhookConfigured,
+        slack: notificationStatus.slackConfigured,
+        webhook: notificationStatus.webhookConfigured,
+        details: {
+          slackConfigured: !!process.env.SLACK_WEBHOOK,
+          webhookConfigured: !!process.env.WEBHOOK_URL
+        }
+      };
+    } catch (error) {
+      health.services.notifications = {
+        available: false,
+        slack: false,
+        webhook: false,
+        details: { error: error instanceof Error ? error.message : 'Unknown error' }
+      };
+    }
+
+    // Check vector database
+    try {
+      const { qdrantService } = await import('../services/qdrantService');
+      const qdrantHealth = await qdrantService.getHealth();
+      
+      health.services.vectorDb = {
+        available: qdrantHealth.available && qdrantHealth.collection,
+        type: 'qdrant',
+        details: {
+          url: process.env.QDRANT_URL || 'http://localhost:6333',
+          collection: qdrantHealth.collection
+        }
+      };
+    } catch (error) {
+      // Fallback to ChromaDB check
+      try {
+        const aiHealth = await getAIHealth();
+        
+        health.services.vectorDb = {
+          available: aiHealth.chromadb,
+          type: 'chromadb',
+          details: { available: aiHealth.chromadb }
+        };
+      } catch (chromaError) {
+        health.services.vectorDb = {
+          available: false,
+          type: 'none',
+          details: { error: 'No vector database available' }
+        };
       }
-    });
+    }
+
+    // Check IMAP connections
+    try {
+      const syncStatus = await emailSyncService.getSyncStatus();
+      const activeConnections = syncStatus.connections.filter((conn: any) => conn.isConnected).length;
+      
+      health.services.imap = {
+        available: activeConnections > 0,
+        connections: activeConnections,
+        details: {
+          total: syncStatus.connections.length,
+          accounts: syncStatus.connections.map((conn: any) => ({
+            user: conn.account?.user,
+            connected: conn.isConnected
+          }))
+        }
+      };
+    } catch (error) {
+      health.services.imap = {
+        available: false,
+        connections: 0,
+        details: { error: error instanceof Error ? error.message : 'Unknown error' }
+      };
+    }
+
+    // Determine overall health status
+    const criticalServices = ['elasticsearch', 'ai'];
+    const criticalHealthy = criticalServices.every(service => 
+      health.services[service as keyof typeof health.services].available
+    );
+    
+    health.status = criticalHealthy ? 'healthy' : 'degraded';
+
+    const statusCode = health.status === 'healthy' ? 200 : 503;
+    res.status(statusCode).json(health);
   } catch (error) {
-    console.error('Error getting health status:', error);
-    res.status(500).json({ 
-      success: false, 
-      error: 'Failed to get health status',
+    console.error('Health check failed:', error);
+    res.status(500).json({
+      status: 'unhealthy',
+      timestamp: new Date().toISOString(),
+      error: 'Health check failed',
       details: error instanceof Error ? error.message : 'Unknown error'
     });
   }
@@ -451,6 +665,55 @@ router.post('/test/notifications', async (req: Request, res: Response) => {
       details: error instanceof Error ? error.message : 'Unknown error'
     });
   }
+});
+
+/**
+ * GET /api/emails/stream - Server-Sent Events for real-time email updates
+ */
+router.get('/emails/stream', (req: Request, res: Response) => {
+  // Set SSE headers
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    'Connection': 'keep-alive',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Cache-Control'
+  });
+
+  // Send initial connection event
+  res.write('data: {"type":"connected","message":"Email stream connected"}\n\n');
+
+  // Listen for new email events
+  const onEmailIndexed = (email: any) => {
+    res.write(`data: ${JSON.stringify({
+      type: 'emailIndexed',
+      email: {
+        id: email.id,
+        subject: email.subject,
+        from: email.from,
+        date: email.date,
+        accountId: email.accountId,
+        folder: email.folder,
+        label: email.label
+      }
+    })}\n\n`);
+  };
+
+  emailEvents.on('emailIndexed', onEmailIndexed);
+
+  // Handle client disconnect
+  req.on('close', () => {
+    emailEvents.off('emailIndexed', onEmailIndexed);
+  });
+
+  // Keep connection alive
+  const keepAlive = setInterval(() => {
+    res.write('data: {"type":"ping"}\n\n');
+  }, 30000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+  });
 });
 
 export default router;

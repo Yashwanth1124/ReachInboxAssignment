@@ -46,8 +46,8 @@ class MockElasticsearchService {
       filteredEmails = filteredEmails.filter(email => email.label === label);
     }
 
-    // Sort by timestamp (newest first)
-    filteredEmails.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+    // Sort by email date (newest first)
+    filteredEmails.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
     // Apply pagination
     const paginatedEmails = filteredEmails.slice(offset, offset + limit);

@@ -1,13 +1,16 @@
 import OpenAI from 'openai';
 import { ChromaClient } from 'chromadb';
 import { EmailLabel, AIResponse, ReplySuggestion } from '../types/email';
+import { aiBackoff } from '../utils/backoff';
 
-// Initialize OpenAI client with proper OpenRouter configuration
+// Provider configuration
 const openrouterApiKey = process.env.OPENROUTER_API_KEY;
 const openaiApiKey = process.env.OPENAI_API_KEY;
+const geminiApiKey = process.env.GEMINI_API_KEY;
 
-// Determine which service to use
-const useOpenRouter = !!openrouterApiKey;
+// Determine which service to use (priority: Gemini > OpenRouter > OpenAI)
+const useGemini = !!geminiApiKey;
+const useOpenRouter = !useGemini && !!openrouterApiKey;
 const apiKey = openrouterApiKey || openaiApiKey;
 
 const openai = apiKey ? new OpenAI({
@@ -20,10 +23,12 @@ const openai = apiKey ? new OpenAI({
 }) : null;
 
 // Log which service is being used
-if (openai) {
+if (useGemini) {
+  console.log('🤖 AI Service initialized: Gemini');
+} else if (openai) {
   console.log(`🤖 AI Service initialized: ${useOpenRouter ? 'OpenRouter' : 'OpenAI Direct'}`);
 } else {
-  console.warn('⚠️ No AI API key found. Set OPENROUTER_API_KEY or OPENAI_API_KEY in .env');
+  console.warn('⚠️ No AI API key found. Set GEMINI_API_KEY, OPENROUTER_API_KEY, or OPENAI_API_KEY in .env');
 }
 
 /**
@@ -210,16 +215,92 @@ Reply:`;
 }
 
 /**
- * Categorize email using OpenAI GPT-3.5-turbo
+ * Categorize email using Gemini with JSON mode
  */
-export async function categorizeEmail(emailBody: string, subject?: string): Promise<AIResponse> {
+async function categorizeWithGemini(emailBody: string, subject?: string): Promise<AIResponse> {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      throw new Error('Gemini API key not configured');
+    }
+
+    const truncatedBody = emailBody.substring(0, 1000);
+    const emailContent = `Subject: ${subject || 'No Subject'}\n\nBody: ${truncatedBody}`;
+
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        contents: [{
+          parts: [{
+            text: `Categorize this email into exactly ONE category from the following options:
+- Interested: Shows genuine interest, asks questions, requests more information
+- Meeting Booked: Confirms meeting, provides availability, schedules appointment
+- Not Interested: Declines offer, says no thank you, not interested
+- Spam: Promotional content, irrelevant messages, suspicious content
+- Out of Office: Auto-replies, vacation messages, unavailable notifications
+
+Email:
+${emailContent}
+
+Respond with a JSON object containing only the category name.`
+          }]
+        }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "object",
+            properties: {
+              category: {
+                type: "string",
+                enum: ["Interested", "Meeting Booked", "Not Interested", "Spam", "Out of Office"]
+              }
+            },
+            required: ["category"]
+          }
+        }
+      })
+    });
+
+    if (!response.ok) {
+      throw new Error(`Gemini API error: ${response.status}`);
+    }
+
+    const data = await response.json() as any;
+    const category = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    
+    if (!category) {
+      throw new Error('Invalid response from Gemini API');
+    }
+
+    const parsed = JSON.parse(category);
+    const label = parsed.category as EmailLabel;
+    
+    // Validate label
+    const validLabels: EmailLabel[] = ['Interested', 'Meeting Booked', 'Not Interested', 'Spam', 'Out of Office'];
+    const normalizedLabel = validLabels.includes(label) ? label : 'Not Interested';
+
+    console.log(`🤖 Gemini categorized email as: ${normalizedLabel}`);
+
+    return {
+      label: normalizedLabel,
+      confidence: 0.9
+    };
+  } catch (error) {
+    console.error('❌ Error categorizing with Gemini:', error);
+    throw error;
+  }
+}
+
+/**
+ * Categorize email using OpenAI/OpenRouter
+ */
+async function categorizeWithOpenAI(emailBody: string, subject?: string): Promise<AIResponse> {
   try {
     if (!openai) {
-      console.warn('⚠️ OpenAI client not initialized. Using default categorization.');
-      return {
-        label: 'Not Interested',
-        confidence: 0.0
-      };
+      throw new Error('OpenAI client not initialized');
     }
 
     // Truncate email body to save tokens
@@ -260,14 +341,42 @@ ${emailContent}`;
     const validLabels: EmailLabel[] = ['Interested', 'Meeting Booked', 'Not Interested', 'Spam', 'Out of Office'];
     const normalizedLabel = validLabels.includes(label) ? label : 'Not Interested';
 
-    console.log(`🤖 AI categorized email as: ${normalizedLabel}`);
+    console.log(`🤖 OpenAI categorized email as: ${normalizedLabel}`);
 
     return {
       label: normalizedLabel,
-      confidence: 0.85 // Placeholder confidence score
+      confidence: 0.85
     };
   } catch (error) {
-    console.error('❌ Error categorizing email:', error);
+    console.error('❌ Error categorizing with OpenAI:', error);
+    throw error;
+  }
+}
+
+/**
+ * Categorize email using the configured provider with exponential backoff
+ */
+export async function categorizeEmail(emailBody: string, subject?: string): Promise<AIResponse> {
+  try {
+    if (useGemini) {
+      return await aiBackoff.execute(
+        () => categorizeWithGemini(emailBody, subject),
+        'Gemini categorization'
+      );
+    } else if (openai || useOpenRouter) {
+      return await aiBackoff.execute(
+        () => categorizeWithOpenAI(emailBody, subject),
+        'OpenAI categorization'
+      );
+    } else {
+      console.warn('⚠️ No AI provider configured. Using default categorization.');
+      return {
+        label: 'Not Interested',
+        confidence: 0.0
+      };
+    }
+  } catch (error) {
+    console.error('❌ Error categorizing email after retries:', error);
     // Return default category on error
     return {
       label: 'Not Interested',

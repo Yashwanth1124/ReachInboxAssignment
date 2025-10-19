@@ -14,6 +14,10 @@ yarn-error.log*
 # Build outputs
 dist/
 build/
+node_modules/
+frontend/node_modules/
+frontend/build/
+dist/
 
 # IDE
 .vscode/
