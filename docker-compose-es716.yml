@@ -1,0 +1,23 @@
+# Alternative Docker Compose - Elasticsearch 7.16.0
+services:
+  elasticsearch:
+    image: elasticsearch:7.16.0
+    container_name: reachinbox-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    networks:
+      - reachinbox-network
+
+volumes:
+  es_data:
+
+networks:
+  reachinbox-network:
+    driver: bridge

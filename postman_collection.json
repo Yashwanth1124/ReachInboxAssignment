@@ -1,0 +1,230 @@
+{
+  "info": {
+    "name": "ReachInbox Email Onebox API",
+    "description": "Complete API collection for testing all features of the email aggregator",
+    "version": "1.0.0",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3001",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "health"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Trigger Email Sync",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/sync",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "sync"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get Sync Status",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/sync/status",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "sync", "status"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Search Emails",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/emails?q=interested&limit=10",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "emails"],
+          "query": [
+            {
+              "key": "q",
+              "value": "interested"
+            },
+            {
+              "key": "limit",
+              "value": "10"
+            }
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Search Emails with Filters",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/emails?folder=INBOX&account=test1@gmail.com&label=Interested",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "emails"],
+          "query": [
+            {
+              "key": "folder",
+              "value": "INBOX"
+            },
+            {
+              "key": "account",
+              "value": "test1@gmail.com"
+            },
+            {
+              "key": "label",
+              "value": "Interested"
+            }
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get Email Statistics",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/emails/stats",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "emails", "stats"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get Folders",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/folders",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "folders"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Get Accounts",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/accounts",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "accounts"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Test AI Categorization",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"subject\": \"Interested in your services\",\n  \"body\": \"Hi, I saw your website and I'm very interested in learning more about your product. Can we schedule a call?\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/categorize",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "categorize"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Generate Reply Suggestions",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"subject\": \"Your resume has been shortlisted\",\n  \"body\": \"Hi, Your resume has been shortlisted. When will be a good time for you to attend the technical interview?\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/suggest-reply",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "suggest-reply"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Test Categorization (Sample Emails)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/test/categorization",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "test", "categorization"]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Test Notifications",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/test/notifications",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "test", "notifications"]
+        }
+      },
+      "response": []
+    }
+  ]
+}
