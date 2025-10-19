@@ -43,8 +43,7 @@ pids/
 coverage/
 
 # Frontend build
-frontend/build/
-frontend/dist/
+
 
 # Elasticsearch data
 es_data/
