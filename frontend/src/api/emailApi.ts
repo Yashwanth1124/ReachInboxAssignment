@@ -4,7 +4,20 @@ const API_BASE = "http://localhost:3001/api";
 
 export const getEmails = async (filters?: any) => {
   try {
-    const params = new URLSearchParams(filters).toString();
+    const paramsObj: Record<string, string> = {} as any;
+    const src = filters || {};
+    // Map frontend 'category' to backend 'label'
+    const label = src.category ?? src.label;
+    const entries: [string, any][] = Object.entries({
+      q: src.query,
+      folder: src.folder,
+      account: src.account,
+      label,
+      limit: src.limit,
+      offset: src.offset,
+    }).filter(([, v]) => v !== undefined && v !== null && v !== "");
+    for (const [k, v] of entries) paramsObj[k] = String(v);
+    const params = new URLSearchParams(paramsObj).toString();
     const res = await axios.get(`${API_BASE}/emails?${params}`);
     console.log('API Response:', res.data); // Debug log
     // Extract emails from the response structure

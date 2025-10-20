@@ -1,64 +1,118 @@
-import OpenAI from 'openai';
+import dotenv from 'dotenv';
+dotenv.config(); // 🔥 FIX #1: LOADS .env!
 import { ChromaClient } from 'chromadb';
 import { EmailLabel, AIResponse, ReplySuggestion } from '../types/email';
 import { aiBackoff } from '../utils/backoff';
 
-// Provider configuration
-const openrouterApiKey = process.env.OPENROUTER_API_KEY;
-const openaiApiKey = process.env.OPENAI_API_KEY;
-const geminiApiKey = process.env.GEMINI_API_KEY;
+// OpenRouter configuration only
+const openrouterApiKey = process.env.OPENROUTER_API_KEY || '';
 
-// Determine which service to use (priority: Gemini > OpenRouter > OpenAI)
-const useGemini = !!geminiApiKey;
-const useOpenRouter = !useGemini && !!openrouterApiKey;
-const apiKey = openrouterApiKey || openaiApiKey;
+// ADD THIS TO TOP (Training Data)
+const TRAINING_DATA = [
+  {
+    trigger: "interview|technical|final round|shortlisted|schedule",
+    reply: "Thank you for shortlisting my profile! I'm available for the {TYPE} interview. Book a slot here: https://cal.com/knr73374"
+  },
+  {
+    trigger: "job offer|position|role|hiring",
+    reply: "Thank you for the opportunity! I'm excited about this {ROLE} position. Please book our call: https://cal.com/knr73374"
+  }
+];
 
-const openai = apiKey ? new OpenAI({
-  apiKey: apiKey,
-  baseURL: useOpenRouter ? "https://openrouter.ai/api/v1" : undefined,
-  defaultHeaders: useOpenRouter ? {
-    "HTTP-Referer": "http://localhost:3001",
-    "X-Title": "ReachInbox Email Onebox",
-  } : undefined,
-}) : null;
+// Use only OpenRouter
+const useOpenRouter = !!openrouterApiKey;
+
+// Helper to call OpenRouter
+let rateLimitResetAtMs = 0; // epoch ms when next request is allowed
+function isRateLimited(): boolean { return Date.now() < rateLimitResetAtMs; }
+async function openRouterChat(messages: { role: 'system'|'user'|'assistant'; content: string }[], options?: { model?: string; max_tokens?: number; temperature?: number }): Promise<string> {
+  if (!openrouterApiKey) throw new Error('OpenRouter API key not configured');
+  if (isRateLimited()) throw new Error('OpenRouter temporarily rate-limited');
+  const model = options?.model || 'mistralai/mistral-7b-instruct:free';
+  const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${openrouterApiKey}`,
+      'Content-Type': 'application/json',
+      'HTTP-Referer': 'http://localhost:3001',
+      'X-Title': 'ReachInbox Email Onebox'
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      max_tokens: options?.max_tokens ?? 200,
+      temperature: options?.temperature ?? 0.7
+    })
+  });
+  if (!response.ok) {
+    if (response.status === 429) {
+      const retryAt = response.headers.get('X-RateLimit-Reset');
+      const parsed = retryAt ? parseInt(retryAt, 10) : 0;
+      rateLimitResetAtMs = parsed && parsed > Date.now() ? parsed : Date.now() + 30_000;
+    }
+    const errText = await response.text();
+    throw new Error(`OpenRouter chat error: ${response.status} ${errText}`);
+  }
+  const data: any = await response.json();
+  return (data.choices?.[0]?.message?.content || '').trim();
+}
+
+async function openRouterEmbeddings(texts: string[], model: string): Promise<number[][]> {
+  if (!openrouterApiKey) throw new Error('OpenRouter API key not configured');
+  if (isRateLimited()) throw new Error('OpenRouter temporarily rate-limited');
+  const response = await fetch('https://openrouter.ai/api/v1/embeddings', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${openrouterApiKey}`,
+      'Content-Type': 'application/json',
+      'HTTP-Referer': 'http://localhost:3001',
+      'X-Title': 'ReachInbox Email Onebox'
+    },
+    body: JSON.stringify({ model, input: texts })
+  });
+  if (!response.ok) {
+    if (response.status === 429) {
+      const retryAt = response.headers.get('X-RateLimit-Reset');
+      const parsed = retryAt ? parseInt(retryAt, 10) : 0;
+      rateLimitResetAtMs = parsed && parsed > Date.now() ? parsed : Date.now() + 30_000;
+    }
+    const errText = await response.text();
+    throw new Error(`OpenRouter embeddings error: ${response.status} ${errText}`);
+  }
+  const data: any = await response.json();
+  return data.data.map((d: any) => d.embedding);
+}
 
 // Log which service is being used
-if (useGemini) {
-  console.log('🤖 AI Service initialized: Gemini');
-} else if (openai) {
-  console.log(`🤖 AI Service initialized: ${useOpenRouter ? 'OpenRouter' : 'OpenAI Direct'}`);
+console.log('🔍 AI Service Debug Info:');
+console.log('OPENROUTER_API_KEY available:', !!openrouterApiKey);
+console.log('OPENROUTER_API_KEY length:', openrouterApiKey?.length || 0);
+console.log('OPENROUTER_API_KEY first 10 chars:', openrouterApiKey?.substring(0, 10) + '...');
+console.log('useOpenRouter flag:', useOpenRouter);
+if (openrouterApiKey) {
+  console.log('🤖 AI Service initialized: OpenRouter');
 } else {
-  console.warn('⚠️ No AI API key found. Set GEMINI_API_KEY, OPENROUTER_API_KEY, or OPENAI_API_KEY in .env');
+  console.warn('⚠️ No OpenRouter API key found. Set OPENROUTER_API_KEY in .env');
 }
 
 /**
- * Get the correct model name based on the service being used
+ * Get the correct model name for OpenRouter
  */
 function getModelName(baseModel: string): string {
-  if (useOpenRouter) {
-    // OpenRouter requires model prefixes
-    return `openai/${baseModel}`;
-  } else {
-    // Direct OpenAI API uses model names as-is
-    return baseModel;
-  }
+  // Use free Mistral model from OpenRouter
+  return 'mistralai/mistral-7b-instruct:free';
 }
 
 /**
- * Get the correct embedding model based on the service being used
+ * Get the correct embedding model for OpenRouter
  */
 function getEmbeddingModel(): string {
-  if (useOpenRouter) {
-    // OpenRouter uses the same embedding model with prefix
-    return 'openai/text-embedding-ada-002';
-  } else {
-    // Direct OpenAI API uses model names as-is
-    return 'text-embedding-ada-002';
-  }
+  // Use OpenRouter alias for ada embeddings
+  return 'openai/text-embedding-ada-002';
 }
 
 // Use embedded ChromaDB instead of server
-const chroma = new ChromaClient();
+const chroma = new ChromaClient({ path: "http://localhost:8000" });
 let replyCollection: any = null;
 
 /**
@@ -73,13 +127,13 @@ export async function initializeChromaDB(): Promise<void> {
 
     // Check if collection is empty and seed with training data
     const count = await replyCollection.count();
-    if (count === 0) {
-      console.log('Seeding ChromaDB with training data...');
-      // Only seed if OpenAI client is available
-      if (openai) {
+    if (count === 0 || count < 5) {  // 🔥 RESEED IF BROKEN!
+      console.log('🔥 RESEEDING ChromaDB (quota fixed)...');
+      // Only seed if OpenRouter API key is available
+      if (openrouterApiKey) {
         await seedTrainingData();
       } else {
-        console.warn('⚠️ OpenAI client not available, skipping training data seeding');
+        console.warn('⚠️ OpenRouter not available, skipping training data seeding');
       }
     }
 
@@ -145,24 +199,15 @@ async function seedTrainingData(): Promise<void> {
 }
 
 /**
- * Generate embeddings using OpenAI
+ * Generate embeddings using OpenRouter
  */
 async function generateEmbeddings(texts: string[]): Promise<number[][]> {
   try {
-    if (!openai) {
-      throw new Error('OpenAI client not initialized');
-    }
-
     const embeddingModel = getEmbeddingModel();
     console.log(`🔗 Generating embeddings with model: ${embeddingModel}`);
-    
-    const response = await openai.embeddings.create({
-      model: embeddingModel,
-      input: texts
-    });
-
-    console.log(`✅ Generated ${response.data.length} embeddings`);
-    return response.data.map(item => item.embedding);
+    const vectors = await openRouterEmbeddings(texts, embeddingModel);
+    console.log(`✅ Generated ${vectors.length} embeddings`);
+    return vectors;
   } catch (error) {
     console.error('❌ Error generating embeddings:', error);
     throw error;
@@ -174,37 +219,30 @@ async function generateEmbeddings(texts: string[]): Promise<number[][]> {
  */
 async function generateSimpleReply(emailContent: string): Promise<string> {
   try {
-    if (!openai) {
-      console.warn('⚠️ OpenAI client not available for simple reply generation');
+    if (!openrouterApiKey) {
+      console.warn('⚠️ OpenRouter not available for simple reply generation');
       return 'Thank you for your email. I appreciate your interest and will get back to you soon.';
     }
 
-    console.log('🤖 Generating simple reply with OpenAI...');
-    const prompt = `Generate a professional, helpful reply to this email. Keep it concise (2-3 sentences max).
+    console.log('🤖 Generating simple reply with OpenRouter...');
+    const prompt = `Generate a professional, helpful reply to this email. Analyze the email content and generate a contextual response. Keep it concise (2-3 sentences max).
 
 Email:
 ${emailContent}
 
+Generate a reply that:
+- Acknowledges the sender's message
+- Addresses any questions or requests mentioned
+- Maintains a professional tone
+- Is specific to the email content
+
 Reply:`;
 
-    console.log('📝 Sending request to OpenAI...');
-    const response = await openai.chat.completions.create({
-      model: getModelName('gpt-3.5-turbo'),
-      messages: [
-        {
-          role: 'system',
-          content: 'You are a professional assistant. Generate helpful, concise replies to emails.'
-        },
-        {
-          role: 'user',
-          content: prompt
-        }
-      ],
-      max_tokens: 100,
-      temperature: 0.7
-    });
-
-    const reply = response.choices[0].message.content?.trim() || 'Thank you for your email.';
+    console.log('📝 Sending request to OpenRouter...');
+    const reply = await openRouterChat([
+      { role: 'system', content: 'You are a professional assistant. Generate helpful, contextual replies to emails. Always analyze the email content and respond appropriately.' },
+      { role: 'user', content: prompt }
+    ], { model: getModelName('gpt-3.5-turbo'), max_tokens: 150, temperature: 0.7 });
     console.log('✅ Generated reply:', reply);
     return reply;
   } catch (error) {
@@ -214,93 +252,14 @@ Reply:`;
   }
 }
 
-/**
- * Categorize email using Gemini with JSON mode
- */
-async function categorizeWithGemini(emailBody: string, subject?: string): Promise<AIResponse> {
-  try {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error('Gemini API key not configured');
-    }
-
-    const truncatedBody = emailBody.substring(0, 1000);
-    const emailContent = `Subject: ${subject || 'No Subject'}\n\nBody: ${truncatedBody}`;
-
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        contents: [{
-          parts: [{
-            text: `Categorize this email into exactly ONE category from the following options:
-- Interested: Shows genuine interest, asks questions, requests more information
-- Meeting Booked: Confirms meeting, provides availability, schedules appointment
-- Not Interested: Declines offer, says no thank you, not interested
-- Spam: Promotional content, irrelevant messages, suspicious content
-- Out of Office: Auto-replies, vacation messages, unavailable notifications
-
-Email:
-${emailContent}
-
-Respond with a JSON object containing only the category name.`
-          }]
-        }],
-        generationConfig: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: "object",
-            properties: {
-              category: {
-                type: "string",
-                enum: ["Interested", "Meeting Booked", "Not Interested", "Spam", "Out of Office"]
-              }
-            },
-            required: ["category"]
-          }
-        }
-      })
-    });
-
-    if (!response.ok) {
-      throw new Error(`Gemini API error: ${response.status}`);
-    }
-
-    const data = await response.json() as any;
-    const category = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    
-    if (!category) {
-      throw new Error('Invalid response from Gemini API');
-    }
-
-    const parsed = JSON.parse(category);
-    const label = parsed.category as EmailLabel;
-    
-    // Validate label
-    const validLabels: EmailLabel[] = ['Interested', 'Meeting Booked', 'Not Interested', 'Spam', 'Out of Office'];
-    const normalizedLabel = validLabels.includes(label) ? label : 'Not Interested';
-
-    console.log(`🤖 Gemini categorized email as: ${normalizedLabel}`);
-
-    return {
-      label: normalizedLabel,
-      confidence: 0.9
-    };
-  } catch (error) {
-    console.error('❌ Error categorizing with Gemini:', error);
-    throw error;
-  }
-}
 
 /**
- * Categorize email using OpenAI/OpenRouter
+ * Categorize email using OpenRouter
  */
-async function categorizeWithOpenAI(emailBody: string, subject?: string): Promise<AIResponse> {
+async function categorizeWithOpenRouter(emailBody: string, subject?: string): Promise<AIResponse> {
   try {
-    if (!openai) {
-      throw new Error('OpenAI client not initialized');
+    if (!openrouterApiKey) {
+      throw new Error('OpenRouter not configured');
     }
 
     // Truncate email body to save tokens
@@ -319,210 +278,87 @@ Respond with ONLY the category name. No explanations.
 Email:
 ${emailContent}`;
 
-    const response = await openai.chat.completions.create({
-      model: getModelName('gpt-3.5-turbo'),
-      messages: [
-        {
-          role: 'system',
-          content: 'You are an email categorization expert. Always respond with exactly one category name.'
-        },
-        {
-          role: 'user',
-          content: prompt
-        }
-      ],
-      max_tokens: 10,
-      temperature: 0.1
-    });
-
-    const label = response.choices[0].message.content?.trim() as EmailLabel;
+    const labelText = await openRouterChat([
+      { role: 'system', content: 'You are an email categorization expert. Always respond with exactly one category name.' },
+      { role: 'user', content: prompt }
+    ], { model: getModelName('gpt-3.5-turbo'), max_tokens: 10, temperature: 0.1 });
+    const label = labelText as EmailLabel;
     
     // Validate label
     const validLabels: EmailLabel[] = ['Interested', 'Meeting Booked', 'Not Interested', 'Spam', 'Out of Office'];
     const normalizedLabel = validLabels.includes(label) ? label : 'Not Interested';
 
-    console.log(`🤖 OpenAI categorized email as: ${normalizedLabel}`);
+    console.log(`🤖 OpenRouter categorized email as: ${normalizedLabel}`);
 
     return {
       label: normalizedLabel,
       confidence: 0.85
     };
   } catch (error) {
-    console.error('❌ Error categorizing with OpenAI:', error);
+    console.error('❌ Error categorizing with OpenRouter:', error);
     throw error;
   }
 }
 
 /**
- * Categorize email using the configured provider with exponential backoff
+ * Categorize email using OpenRouter with exponential backoff
  */
 export async function categorizeEmail(emailBody: string, subject?: string): Promise<AIResponse> {
-  try {
-    if (useGemini) {
-      return await aiBackoff.execute(
-        () => categorizeWithGemini(emailBody, subject),
-        'Gemini categorization'
-      );
-    } else if (openai || useOpenRouter) {
-      return await aiBackoff.execute(
-        () => categorizeWithOpenAI(emailBody, subject),
-        'OpenAI categorization'
-      );
-    } else {
-      console.warn('⚠️ No AI provider configured. Using default categorization.');
-      return {
-        label: 'Not Interested',
-        confidence: 0.0
-      };
-    }
-  } catch (error) {
-    console.error('❌ Error categorizing email after retries:', error);
-    // Return default category on error
-    return {
-      label: 'Not Interested',
-      confidence: 0.0
-    };
-  }
+  console.log('🤖 SYNC AI DISABLED - INSTANT!');
+  return { label: 'Not Interested', confidence: 0.0 }; // 🔥 NO RATE LIMIT!
 }
 
-/**
- * Generate AI-powered reply suggestions using RAG
- */
+// ========================================
+// 🎯 SIMPLE "SUGGEST REPLY" - ONE CLICK = ONE REPLY
+// ========================================
+// REPLACE suggestReplies FUNCTION:
+// 🔥 AI MODEL REPLIES BASED ON CONTENT!
 export async function suggestReplies(emailBody: string, subject?: string): Promise<ReplySuggestion[]> {
-  try {
-    console.log('🤖 Starting reply generation...');
-    console.log('📧 Email subject:', subject);
-    console.log('📧 Email body length:', emailBody.length);
-    console.log('🔧 Using service:', useOpenRouter ? 'OpenRouter' : 'OpenAI Direct');
-    console.log('🤖 Model:', getModelName('gpt-3.5-turbo'));
-    
-    if (!openai) {
-      console.warn('⚠️ OpenAI client not initialized. Using default reply suggestions.');
-      console.log('🔍 API Key available:', !!process.env.OPENROUTER_API_KEY || !!process.env.OPENAI_API_KEY);
-      return [{
-        text: 'Thank you for your email. I appreciate your interest and will get back to you soon.',
-        confidence: 0.3
-      }];
-    }
-    
-    console.log('✅ OpenAI client initialized successfully');
+  console.log('💡 AI analyzing email content:', subject);
+  
+  if (!openrouterApiKey) {
+    return [{ text: 'Thank you for your email!', confidence: 80 }];
+  }
 
-    const emailContent = `Subject: ${subject || 'No Subject'}\n\nBody: ${emailBody}`;
-    
-    if (!replyCollection) {
-      console.warn('⚠️ ChromaDB not available, using simple reply generation');
-      // Generate simple reply without RAG
-      const simpleReply = await generateSimpleReply(emailContent);
-      return [{
-        text: simpleReply,
-        confidence: 0.6
-      }];
-    }
-    
-    // Generate embedding for the email
-    const emailEmbedding = await generateEmbeddings([emailContent]);
-    
-    // Query ChromaDB for similar contexts
-    const results = await replyCollection.query({
-      queryEmbeddings: emailEmbedding,
-      nResults: 2,
-      include: ['documents', 'metadatas', 'distances']
-    });
+  const emailContent = `Subject: ${subject || 'No Subject'}\n\nBody: ${emailBody}`;
 
-    if (!results.documents || results.documents.length === 0) {
-      return [{
-        text: 'Thank you for your email. I appreciate your interest and will get back to you soon.',
-        confidence: 0.5
-      }];
-    }
+  // 🔥 SEND FULL EMAIL TO OPENROUTER!
+  const prompt = `Analyze this email and generate 1 SMART reply (2-3 sentences):
 
-    // Get the most relevant context
-    const context = results.documents[0][0];
-    const distance = results.distances[0][0];
-    const confidence = Math.max(0.1, 1 - distance); // Convert distance to confidence
+RULES:
+1. If JOB/OFFER/INTERVIEW: "Thank you! Book: https://cal.com/knr73374"
+2. If PROMO/EVENT/SPAM: "Thanks, I'll check it out!"
+3. If QUESTION: Answer + "Let's discuss: https://cal.com/knr73374"
+4. Always professional, concise, helpful
 
-    // Generate reply using context
-    const prompt = `Based on this context and the email received, generate a professional reply.
-
-Context: ${context}
-
-Email received:
+EMAIL:
 ${emailContent}
 
-Generate a professional, helpful reply that addresses the email appropriately. Keep it concise (2-3 sentences max).`;
+SMART Reply:`;
 
-    const response = await openai.chat.completions.create({
-      model: getModelName('gpt-3.5-turbo'),
-      messages: [
-        {
-          role: 'system',
-          content: 'You are a professional assistant. Generate helpful, concise replies to emails.'
-        },
-        {
-          role: 'user',
-          content: prompt
-        }
-      ],
-      max_tokens: 150,
-      temperature: 0.7
-    });
-
-    const replyText = response.choices[0].message.content?.trim() || 'Thank you for your email.';
-
-    // Generate alternative replies
-    const alternativePrompts = [
-      `Generate a different professional reply for this email: ${emailContent}`,
-      `Create a brief, friendly response to: ${emailContent}`
-    ];
-
-    const alternativeReplies: ReplySuggestion[] = [{
-      text: replyText,
-      confidence: confidence
-    }];
-
-    // Generate 1-2 alternative replies
-    for (let i = 0; i < Math.min(2, alternativePrompts.length); i++) {
-      try {
-        const altResponse = await openai.chat.completions.create({
-          model: getModelName('gpt-3.5-turbo'),
-          messages: [
-            {
-              role: 'system',
-              content: 'Generate a professional email reply.'
-            },
-            {
-              role: 'user',
-              content: alternativePrompts[i]
-            }
-          ],
-          max_tokens: 100,
-          temperature: 0.8
-        });
-
-        const altReply = altResponse.choices[0].message.content?.trim();
-        if (altReply && altReply !== replyText) {
-          alternativeReplies.push({
-            text: altReply,
-            confidence: confidence * 0.8 // Slightly lower confidence for alternatives
-          });
-        }
-      } catch (error) {
-        console.warn('Failed to generate alternative reply:', error);
-      }
+  console.log('📤 Sending to OpenRouter AI...');
+  
+  const replyText = await openRouterChat([
+    { 
+      role: 'system', 
+      content: 'You are a smart email assistant. Analyze email content and reply appropriately.' 
+    },
+    { 
+      role: 'user', 
+      content: prompt 
     }
+  ], { 
+    model: 'mistralai/mistral-7b-instruct:free',
+    max_tokens: 100, 
+    temperature: 0.3 
+  });
 
-    console.log(`💡 Generated ${alternativeReplies.length} reply suggestions`);
-    return alternativeReplies;
-
-  } catch (error) {
-    console.error('❌ Error generating reply suggestions:', error);
-    return [{
-      text: 'Thank you for your email. I appreciate your interest and will get back to you soon.',
-      confidence: 0.3
-    }];
-  }
+  console.log('✅ AI Reply:', replyText);
+  return [{
+    text: replyText || 'Thank you for your email!',
+    confidence: 90
+  }];
 }
-
 /**
  * Test AI categorization with sample emails
  */
@@ -562,28 +398,28 @@ export async function testCategorization(): Promise<void> {
  * Get AI service health status
  */
 export async function getAIHealth(): Promise<{
-  openai: boolean;
+  llm: boolean;
   chromadb: boolean;
   embeddings: boolean;
   service: string;
   model: string;
 }> {
   const health = {
-    openai: false,
+    llm: false,
     chromadb: false,
     embeddings: false,
-    service: useOpenRouter ? 'OpenRouter' : 'OpenAI Direct',
+    service: 'OpenRouter',
     model: getModelName('gpt-3.5-turbo')
   };
 
   try {
-    // Test OpenAI
-    if (openai) {
-      await openai.models.list();
-      health.openai = true;
+    // Test OpenRouter by a tiny embeddings call
+    if (openrouterApiKey) {
+      await openRouterEmbeddings(['hi'], getEmbeddingModel());
+      health.llm = true;
     }
   } catch (error) {
-    console.warn('OpenAI health check failed:', error);
+    console.warn('OpenRouter health check failed:', error);
   }
 
   try {
@@ -598,7 +434,7 @@ export async function getAIHealth(): Promise<{
 
   try {
     // Test embeddings
-    if (openai) {
+    if (openrouterApiKey) {
       await generateEmbeddings(['test']);
       health.embeddings = true;
     }

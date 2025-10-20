@@ -10,6 +10,12 @@ import { EmailSyncService } from './services/emailSync';
 // Load environment variables
 dotenv.config();
 
+// Debug environment variables
+console.log('🔍 Environment variables debug:');
+console.log('OPENROUTER_API_KEY available:', !!process.env.OPENROUTER_API_KEY);
+console.log('OPENROUTER_API_KEY length:', process.env.OPENROUTER_API_KEY?.length || 0);
+console.log('OPENROUTER_API_KEY first 10 chars:', process.env.OPENROUTER_API_KEY?.substring(0, 10) + '...');
+
 const app = express();
 const PORT = process.env.PORT || 3002;
 

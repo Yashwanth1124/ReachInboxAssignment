@@ -66,7 +66,7 @@ class QdrantService {
     const collection: QdrantCollection = {
       name: this.collectionName,
       vectors: {
-        size: 1536, // OpenAI embedding size
+        size: 1536, // Embedding size for ada-002 compatible models
         distance: 'Cosine'
       }
     };
@@ -156,22 +156,24 @@ class QdrantService {
   }
 
   /**
-   * Generate embeddings using OpenAI API
+   * Generate embeddings using OpenRouter API
    */
   private async generateEmbeddings(texts: string[]): Promise<number[][]> {
-    const apiKey = process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY;
+    const apiKey = process.env.OPENROUTER_API_KEY;
     if (!apiKey) {
       throw new Error('No API key available for embeddings');
     }
 
-    const response = await fetch('https://api.openai.com/v1/embeddings', {
+    const response = await fetch('https://openrouter.ai/api/v1/embeddings', {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'http://localhost:3001',
+        'X-Title': 'ReachInbox Email Onebox'
       },
       body: JSON.stringify({
-        model: 'text-embedding-ada-002',
+        model: 'openai/text-embedding-ada-002',
         input: texts
       })
     });

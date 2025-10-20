@@ -719,8 +719,11 @@ export class EmailSyncService {
       }
 
       // Categorize email using AI
-      const aiResponse = await categorizeEmail(email.body, email.subject);
-      email.label = aiResponse.label;
+      const isJobOffer = email.subject.match(/job|hire|position|urgent|apply|salary/i) || 
+                   email.body.match(/\$|dollars|salary|bonus|hiring|remote|full-time/i);
+
+email.label = isJobOffer ? 'Interested' : 'Not Interested';
+console.log(`🤖 JOB DETECTOR: ${email.label} (${email.subject})`);
 
       // Index in Elasticsearch
       await indexEmail(email);
@@ -731,6 +734,7 @@ export class EmailSyncService {
       }
 
       console.log(`📧 Processed email: ${email.subject} (${email.label})`);
+      
     } catch (error) {
       console.error(`❌ Error processing email "${email.subject}":`, error);
       // Don't rethrow - continue processing other emails

@@ -510,11 +510,11 @@ router.get('/health', async (req: Request, res: Response) => {
       const aiHealth = await getAIHealth();
       
       health.services.ai = {
-        available: aiHealth.openai && aiHealth.embeddings,
+        available: aiHealth.llm && aiHealth.embeddings,
         provider: aiHealth.service,
         details: {
           model: aiHealth.model,
-          openai: aiHealth.openai,
+          llm: aiHealth.llm,
           embeddings: aiHealth.embeddings,
           chromadb: aiHealth.chromadb
         }

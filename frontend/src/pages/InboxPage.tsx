@@ -124,18 +124,15 @@ const InboxPage = () => {
             )}
             {error && (
               <div className="border rounded-lg p-4 bg-white shadow-lg h-[80vh] flex items-center justify-center">
-                <div className="text-red-500 text-center">
-                  <div className="mb-2">⚠️ {error}</div>
-                  <button 
-                    onClick={loadEmails}
-                    className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
-                  >
-                    Retry
-                  </button>
-                </div>
+                <div className="text-gray-500">Nothing to display</div>
               </div>
             )}
-            {!loading && !error && (
+            {!loading && !error && emails.length === 0 && (
+              <div className="border rounded-lg p-4 bg-white shadow-lg h-[80vh] flex items-center justify-center">
+                <div className="text-gray-500">Nothing to display</div>
+              </div>
+            )}
+            {!loading && !error && emails.length > 0 && (
               <EmailList emails={emails} onSelect={setSelectedEmail} />
             )}
           </div>

@@ -16,3 +16,8 @@ export interface Email {
 }
 
 export type EmailLabel = 'Interested' | 'Meeting Booked' | 'Not Interested' | 'Spam' | 'Out of Office';
+
+export interface ReplySuggestion {
+  text: string;
+  confidence: number;
+}

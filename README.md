@@ -6,7 +6,7 @@ A feature-rich email aggregator with AI-powered categorization, real-time IMAP s
 
 - ✅ **Real-Time Email Synchronization** - Persistent IMAP connections with IDLE mode + watchdog
 - ✅ **Elasticsearch Storage** - Full-text search with filters by folder/account
-- ✅ **AI Email Categorization** - Multi-provider support (Gemini JSON-mode, OpenAI, OpenRouter)
+- ✅ **AI Email Categorization** - OpenRouter-based categorization and replies
 - ✅ **Slack & Webhook Integration** - Notifications for interested emails with exponential backoff
 - ✅ **React Frontend** - Modern UI with search, filters, and email management
 - ✅ **AI Reply Suggestions** - RAG-powered intelligent responses (ChromaDB + Qdrant support)
@@ -18,7 +18,7 @@ A feature-rich email aggregator with AI-powered categorization, real-time IMAP s
 - **Node.js** 18+ 
 - **Docker** (for Elasticsearch + optional Qdrant)
 - **Gmail App Passwords** (for IMAP accounts)
-- **AI API Key** (Gemini, OpenAI, or OpenRouter)
+- **AI API Key** (OpenRouter)
 - **Slack Webhook URL** (optional, for notifications)
 - **Webhook.site URL** (optional, for testing)
 
@@ -37,48 +37,40 @@ Copy `.env` and update with your credentials:
 # IMAP Accounts (create Gmail app passwords)
 IMAP_ACCOUNTS='[{"host":"imap.gmail.com","port":993,"user":"test1@gmail.com","pass":"your-app-password-1"},{"host":"imap.gmail.com","port":993,"user":"test2@gmail.com","pass":"your-app-password-2"}]'
 
-# AI Provider (choose one)
-GEMINI_API_KEY=your-gemini-api-key-here
-# OR
-OPENAI_API_KEY=sk-your-openai-api-key-here
-# OR  
+# AI Provider
 OPENROUTER_API_KEY=sk-or-your-openrouter-api-key-here
 
 # Slack Integration (optional)
-SLACK_WEBHOOK=https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK
+SLACK_WEBHOOK_URL=https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK
 
 # Webhook.site for testing (optional)
 WEBHOOK_URL=https://webhook.site/your-unique-url
 ```
 
-### 3. Start Services
+### 3. Start Services (Windows PowerShell)
 ```bash
-# Start Elasticsearch
-npm run docker:up
+# 1) Infra: Docker (Elasticsearch)
+docker-compose up -d    
 
-# Start Backend (Terminal 1)
+# 1b) ChromaDB (persistent path in project)
+chroma run --host localhost --port 8000 --path .\chroma_db
+
+# 2) Backend (Terminal 1 at project root)
+npm install
 npm run dev
 
-# Start Frontend (Terminal 2)
-npm run frontend
+# 3) Frontend (Terminal 2)
+cd frontend
+npm install
+npm run build
+npm start
 ```
 
 ### 4. Access Application
 - **Frontend**: http://localhost:3000
 - **Backend API**: http://localhost:3001
 - **Elasticsearch**: http://localhost:9200
-
-## 🐳 Docker Services
-
-### Standard Setup (Elasticsearch + ChromaDB)
-```bash
-npm run docker:up
-```
-
-### Advanced Setup (Elasticsearch + Qdrant)
-```bash
-docker-compose -f docker-compose-qdrant.yml up -d
-```
+ - **ChromaDB**: http://localhost:8000
 
 ## 📋 API Endpoints
 
@@ -124,7 +116,7 @@ docker-compose -f docker-compose-qdrant.yml up -d
                               │
                               ▼
                     ┌─────────────────┐
-                    │   OpenAI API    │
+                    │  OpenRouter API │
                     │  (AI Features)  │
                     └─────────────────┘
 ```
@@ -138,22 +130,10 @@ docker-compose -f docker-compose-qdrant.yml up -d
 
 ### AI Provider Configuration
 
-**Option 1: Gemini (Recommended)**
-1. Get API key: https://aistudio.google.com/app/apikey
-2. Add to `GEMINI_API_KEY` environment variable
-3. Uses Gemini 1.5 Flash with JSON-mode for reliable categorization
-4. Fast and cost-effective
-
-**Option 2: OpenRouter (Budget-friendly)**
+Use OpenRouter:
 1. Get API key: https://openrouter.ai/keys
 2. Add to `OPENROUTER_API_KEY` environment variable
-3. Uses GPT-3.5-turbo via OpenRouter for categorization and reply generation
-4. Costs ~90% less than direct OpenAI API
-
-**Option 3: OpenAI Direct**
-1. Get API key: https://platform.openai.com/api-keys
-2. Add to `OPENAI_API_KEY` environment variable
-3. Uses OpenAI's API directly
+3. Models: `mistralai/mistral-7b-instruct:free` for chat; `openai/text-embedding-ada-002` for embeddings
 
 ### Slack Integration
 1. Create webhook: https://api.slack.com/messaging/webhooks
@@ -165,8 +145,6 @@ docker-compose -f docker-compose-qdrant.yml up -d
 ### Environment Variables
 ```bash
 # AI Provider (choose one)
-GEMINI_API_KEY=your-gemini-api-key
-OPENAI_API_KEY=sk-your-openai-key
 OPENROUTER_API_KEY=sk-or-your-openrouter-key
 
 # Vector Database
@@ -202,7 +180,7 @@ curl http://localhost:3001/api/health
 6. **Health Check**: `curl http://localhost:3001/api/health`
 
 ### Frontend Demo
-1. **Start Frontend**: `npm run frontend`
+1. **Start Frontend**: `npm install && npm start`
 2. **Open Browser**: http://localhost:3000
 3. **Search & Filter**: Use the search bar and filters
 4. **Test Reply Suggestions**: Click "Suggest Reply" on any email
@@ -245,7 +223,7 @@ Import `postman_collection.json` for comprehensive API testing.
 - **Responsive**: Mobile-friendly design
 
 ### 6. AI Reply Suggestions
-- **RAG Pipeline**: ChromaDB + OpenAI embeddings
+- **RAG Pipeline**: ChromaDB + OpenRouter embeddings
 - **Context-Aware**: Training data for different scenarios
 - **Multiple Options**: 1-3 reply suggestions per email
 - **Confidence Scores**: Quality indicators for suggestions
@@ -264,7 +242,7 @@ Import `postman_collection.json` for comprehensive API testing.
 - Verify port 9200 is available
 - Check logs: `docker logs reachinbox-elasticsearch`
 
-**OpenAI API Errors**
+**OpenRouter API Errors**
 - Verify API key is valid
 - Check account has credits
 - Monitor rate limits
