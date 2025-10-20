@@ -27,8 +27,8 @@ A feature-rich email aggregator with AI-powered categorization, real-time IMAP s
 ### 1. Clone and Install
 ```bash
 git clone <your-repo-url>
-cd reachinbox-email-onebox
-npm run setup
+cd ReachInboxAssignment
+
 ```
 
 ### 2. Configure Environment
